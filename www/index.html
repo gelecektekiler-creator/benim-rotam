@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Benim Rotam</title>
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body, html { height: 100%; margin: 0; padding: 0; font-family: sans-serif; }
+        #map { height: 100%; width: 100%; z-index: 1; }
+        
+        /* Üst Bar */
+        .top-bar {
+            position: fixed; top: 10px; left: 10px; right: 10px; z-index: 1000;
+            display: flex; justify-content: space-between; pointer-events: none;
+        }
+        .status-pill {
+            background: rgba(255, 255, 255, 0.9); padding: 8px 15px; border-radius: 20px;
+            font-weight: bold; box-shadow: 0 4px 6px rgba(0,0,0,0.2); pointer-events: auto;
+            font-size: 14px;
+        }
+        .btn {
+            background: #2563eb; color: white; border: none; padding: 15px; border-radius: 10px;
+            font-size: 16px; font-weight: bold; width: 100%; margin-top: 10px; cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        .btn-layer {
+            position: fixed; top: 60px; right: 10px; z-index: 1000;
+            background: white; border: none; padding: 10px; border-radius: 50%;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3); font-size: 20px; cursor: pointer;
+        }
+        
+        /* Alt Panel */
+        .bottom-panel {
+            position: fixed; bottom: 20px; left: 10px; right: 10px; z-index: 1000;
+            pointer-events: none;
+        }
+        .stats-grid {
+            display: flex; gap: 10px; margin-bottom: 10px; justify-content: space-between;
+        }
+        .stat-box {
+            background: rgba(255, 255, 255, 0.9); padding: 10px; border-radius: 15px;
+            flex: 1; text-align: center; box-shadow: 0 4px 6px rgba(0,0,0,0.2);
+        }
+        .stat-val { font-size: 18px; font-weight: bold; color: #1e3a8a; }
+        .stat-lbl { font-size: 10px; color: #475569; text-transform: uppercase; }
+        
+        .controls { pointer-events: auto; }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+
+    <!-- Üst Bilgi -->
+    <div class="top-bar">
+        <div class="status-pill" id="gpsStatus">🟡 GPS Bekleniyor...</div>
+    </div>
+
+    <!-- Katman Değiştirici Buton -->
+    <button class="btn-layer" id="layerBtn" onclick="changeLayer()" title="Harita Değiştir">🌍</button>
+
+    <!-- Alt Panel -->
+    <div class="bottom-panel">
+        <div class="stats-grid">
+            <div class="stat-box">
+                <div class="stat-val" id="valSpeed">0.0</div>
+                <div class="stat-lbl">Hız (km/sa)</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-val" id="valDist">0.00</div>
+                <div class="stat-lbl">Mesafe (km)</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-val" id="valTime">00:00</div>
+                <div class="stat-lbl">Süre</div>
+            </div>
+        </div>
+        <div class="controls">
+            <button class="btn" id="startBtn" onclick="toggleRecording()">● Kaydı Başlat</button>
+        </div>
+    </div>
+
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // 1. Harita Katmanları
+        const layers = [
+            { name: 'Google Standart', url: 'https://mt1.google.com/vt/lyrs=m&hl=tr&x={x}&y={y}&z={z}', attribution: '© Google' },
+            { name: 'Google Uydu', url: 'https://mt1.google.com/vt/lyrs=y&hl=tr&x={x}&y={y}&z={z}', attribution: '© Google' },
+            { name: 'OpenStreetMap', url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', attribution: '© OSM' }
+        ];
+        let currentLayerIdx = 0;
+        
+        const map = L.map('map', { zoomControl: false }).setView([41.0082, 28.9784], 15);
+        let activeLayer = L.tileLayer(layers[0].url, { maxZoom: 19, attribution: layers[0].attribution }).addTo(map);
+
+        function changeLayer() {
+            currentLayerIdx = (currentLayerIdx + 1) % layers.length;
+            map.removeLayer(activeLayer);
+            activeLayer = L.tileLayer(layers[currentLayerIdx].url, { maxZoom: 19, attribution: layers[currentLayerIdx].attribution }).addTo(map);
+            document.getElementById('gpsStatus').innerText = 'Harita: ' + layers[currentLayerIdx].name;
+            setTimeout(() => {
+                if(document.getElementById('gpsStatus').innerText.includes('Harita')) {
+                    document.getElementById('gpsStatus').innerHTML = '🟢 GPS Aktif';
+                }
+            }, 2000);
+        }
+
+        // 2. Değişkenler
+        let isRecording = false;
+        let watchId = null;
+        let trackLine = null;
+        let trackPoints = [];
+        let startTime = null;
+        let timerInterval = null;
+        let totalDist = 0;
+        let userMarker = null;
+
+        // 3. İkonlar
+        const userIcon = L.divIcon({
+            className: 'custom-icon',
+            html: '<div style="background:#2563eb; width:20px; height:20px; border-radius:50%; border:3px solid white; box-shadow:0 0 10px #2563eb;"></div>',
+            iconSize: [20, 20],
+            iconAnchor: [10, 10]
+        });
+
+        // 4. Kayıt Başlat / Durdur
+        function toggleRecording() {
+            const btn = document.getElementById('startBtn');
+            if (!isRecording) {
+                // Başlat
+                isRecording = true;
+                btn.innerHTML = '⏹ Kaydı Durdur';
+                btn.style.background = '#dc2626';
+                trackPoints = [];
+                totalDist = 0;
+                startTime = Date.now();
+                
+                if (trackLine) map.removeLayer(trackLine);
+                trackLine = L.polyline([], { color: '#2563eb', weight: 6 }).addTo(map);
+                
+                document.getElementById('valDist').innerText = '0.00';
+                document.getElementById('valTime').innerText = '00:00';
+                
+                startTimer();
+                startGPS();
+            } else {
+                // Durdur
+                isRecording = false;
+                btn.innerHTML = '● Kaydı Başlat';
+                btn.style.background = '#2563eb';
+                stopGPS();
+                stopTimer();
+            }
+        }
+
+        // 5. GPS Takibi
+        function startGPS() {
+            if (!('geolocation' in navigator)) {
+                alert('GPS desteklenmiyor'); return;
+            }
+            watchId = navigator.geolocation.watchPosition(
+                (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    const speed = pos.coords.speed ? pos.coords.speed * 3.6 : 0; // km/sa
+                    
+                    // Durum güncelle
+                    document.getElementById('gpsStatus').innerHTML = '🟢 GPS Aktif';
+                    document.getElementById('gpsStatus').style.color = '#166534';
+                    document.getElementById('valSpeed').innerText = speed.toFixed(1);
+
+                    // Konum işaretçisi
+                    if (!userMarker) {
+                        userMarker = L.marker([lat, lng], { icon: userIcon }).addTo(map);
+                    } else {
+                        userMarker.setLatLng([lat, lng]);
+                    }
+                    map.panTo([lat, lng]);
+
+                    // Rota çizimi (Sadece kayıt sırasında)
+                    if (isRecording) {
+                        if (trackPoints.length > 0) {
+                            const prev = trackPoints[trackPoints.length - 1];
+                            // Mesafe hesapla (Haversine)
+                            const R = 6371;
+                            const dLat = (lat - prev.lat) * Math.PI / 180;
+                            const dLon = (lng - prev.lng) * Math.PI / 180;
+                            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                                      Math.cos(prev.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) *
+                                      Math.sin(dLon/2) * Math.sin(dLon/2);
+                            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+                            totalDist += (R * c);
+                            document.getElementById('valDist').innerText = totalDist.toFixed(2);
+                        }
+                        trackPoints.push({lat, lng});
+                        trackLine.addLatLng([lat, lng]);
+                    }
+                },
+                (err) => {
+                    console.error(err);
+                    document.getElementById('gpsStatus').innerHTML = '🔴 GPS Hatası';
+                },
+                { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+            );
+        }
+
+        function stopGPS() {
+            if (watchId !== null) {
+                navigator.geolocation.clearWatch(watchId);
+                watchId = null;
+            }
+        }
+
+        // 6. Zamanlayıcı
+        function startTimer() {
+            timerInterval = setInterval(() => {
+                const diff = Math.floor((Date.now() - startTime) / 1000);
+                const m = String(Math.floor(diff / 60)).padStart(2, '0');
+                const s = String(diff % 60).padStart(2, '0');
+                document.getElementById('valTime').innerText = `${m}:${s}`;
+            }, 1000);
+        }
+
+        function stopTimer() {
+            clearInterval(timerInterval);
+        }
+
+        // 7. İlk açılışta haritayı konuma getir
+        if ('geolocation' in navigator) {
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    map.setView([pos.coords.latitude, pos.coords.longitude], 16);
+                    document.getElementById('gpsStatus').innerHTML = '🟢 GPS Hazır';
+                    document.getElementById('gpsStatus').style.color = '#166534';
+                },
+                () => {
+                    document.getElementById('gpsStatus').innerHTML = '🔴 Konum İzni Gerekli';
+                    document.getElementById('gpsStatus').style.color = '#991b1b';
+                }
+            );
+        }
+    </script>
+</body>
+</html>
