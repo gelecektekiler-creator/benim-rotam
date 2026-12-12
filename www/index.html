@@ -3810,6 +3810,29 @@ ${trkpts}
         syncNativeBackgroundPoints();
         setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 150);
         window.addEventListener('resize', () => { applyHeadUpRotation(); try { map.invalidateSize(); } catch (_) {} });
+        
+// --- KOTLIN ARKA PLAN GPS ENTEGRASYONU ---
+const bgGeo = window.Capacitor?.Plugins?.BackgroundGeolocation;
+if (bgGeo) {
+    bgGeo.addWatcher({ backgroundMessage: "Rota kaydediliyor...", backgroundTitle: "Benim Rotam", requestPermissions: true, stale: false, distanceFilter: 5 }, (loc, err) => {
+        if (err || !loc) return;
+        const lat = loc.latitude, lng = loc.longitude, spd = loc.speed ? loc.speed * 3.6 : 0;
+        const st = document.getElementById('gpsStatus'); if(st){st.innerHTML = '🟢 GPS Aktif'; st.style.color = '#166534';}
+        const sp = document.getElementById('valSpeed'); if(sp) sp.innerText = spd.toFixed(1);
+        if (window.userMarker) { window.userMarker.setLatLng([lat, lng]); window.map.panTo([lat, lng]); }
+        if (window.isRecording) {
+            if (window.trackPoints && window.trackPoints.length > 0) {
+                const p = window.trackPoints[window.trackPoints.length - 1];
+                const R = 6371, dLat = (lat - p.lat) * Math.PI / 180, dLon = (lng - p.lng) * Math.PI / 180;
+                const a = Math.sin(dLat/2)**2 + Math.cos(p.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.sin(dLon/2)**2;
+                window.totalDist = (window.totalDist || 0) + (R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
+                const d = document.getElementById('valDist'); if(d) d.innerText = window.totalDist.toFixed(2);
+            }
+            if (window.trackPoints) window.trackPoints.push({lat, lng});
+            if (window.trackLine) window.trackLine.addLatLng([lat, lng]);
+        }
+    });
+}
     </script>
 </body>
 </html>
